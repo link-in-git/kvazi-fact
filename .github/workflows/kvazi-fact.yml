@@ -1,0 +1,63 @@
+name: Kvazi Fact Auto-Post
+
+on:
+  schedule:
+    # Запускается каждые 3 часа (00:00, 03:00, 06:00, 09:00, 12:00, 15:00, 18:00, 21:00 UTC)
+    - cron: "0 */3 * * *"
+  workflow_dispatch: # Позволяет запустить вручную из вкладки Actions
+
+jobs:
+  post-meme:
+    runs-on: ubuntu-latest
+    env:
+      # Включаем режим одного прогона для GitHub Actions
+      RUN_ONCE: "1"
+      
+      # Токены и настройки (берутся из Secrets репозитория)
+      TG_TOKEN: ${{ secrets.TG_TOKEN }}
+      TG_CHANNEL: ${{ secrets.TG_CHANNEL }}
+      VK_TOKEN: ${{ secrets.VK_TOKEN }}
+      VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
+      VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_PROXY: "" # На серверах GitHub VPN не нужен, IP не российский
+      
+    steps:
+      # 1. Скачиваем код репозитория
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Устанавливаем Python 3.11
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      # 3. Устанавливаем системные шрифты для корректного наложения текста (Pillow)
+      - name: Install system fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu fonts-liberation
+
+      # 4. Устанавливаем зависимости Python
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pillow
+
+      # 5. Запускаем скрипт бота
+      - name: Run bot
+        run: python bot.py
+
+      # 6. Сохраняем историю использованных тем, чтобы они не повторялись между запусками
+      - name: Commit and push history
+        run: |
+          git config --global user.email "bot@github-actions.local"
+          git config --global user.name "Meme Bot"
+          git add used_memes.json || true
+          # Коммитим только если файл изменился
+          git diff --quiet && git diff --staged --quiet || (git commit -m "chore: update used memes history" && git push)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
