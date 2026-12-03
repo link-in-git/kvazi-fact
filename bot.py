@@ -101,6 +101,10 @@ def ask_llm(prompt):
 # =====================================================
 # 2. ГЕНЕРАЦИЯ ТЕКСТА (Факты)
 # =====================================================
+def _clean(s):
+    s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
+    return "\n".join(ln.strip() for ln in s.split("\n")).strip()
+
 def generate_content():
     global TOPICS
     if not TOPICS:
@@ -150,9 +154,9 @@ def generate_content():
             if not fact_text:
                 fact_text = response
 
-            headline = headline.replace("**", "").replace("*", "").replace("`", "").strip()
-            fact_text = fact_text.replace("**", "").replace("*", "").replace("`", "").strip()
-            image_prompt = image_prompt.replace("**", "").replace("*", "").replace("`", "").strip()
+            headline = _clean(headline)
+            fact_text = _clean(fact_text)
+            image_prompt = _clean(image_prompt)
 
             if not image_prompt:
                 print(f"    ⚠️ Попытка {attempt}: модель не дописала ПРОМПТ, повторяю...")
@@ -404,8 +408,8 @@ def post_to_telegram(text, image_path=None):
 def run_once():
     try:
         headline, fact, img_prompt = generate_content()
-        headline = (headline or "").replace("*", "").strip()
-        fact = (fact or "").replace("*", "").strip()
+        headline = _clean(headline)
+        fact = _clean(fact)
         if fact and img_prompt:
             image_path = generate_image(img_prompt)
             if image_path and headline:
