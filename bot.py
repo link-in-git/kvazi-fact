@@ -17,13 +17,11 @@ VK_GROUP_TOKEN = os.getenv("VK_GROUP_TOKEN", "")
 VK_GROUP_ID = os.getenv("VK_GROUP_ID", "")
 VK_API_VERSION = "5.199"
 
-# Cloudflare (генерация картинок)
 CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID", "")
 CF_API_TOKEN = os.getenv("CF_API_TOKEN", "")
 
-# Gemini (генерация текста)
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_PROXY = os.getenv("GEMINI_PROXY", "")   # На GitHub Actions оставить ""
+GEMINI_PROXY = os.getenv("GEMINI_PROXY", "")
 GEMINI_MODELS = [
     "gemini-flash-latest", "gemini-flash-lite-latest",
     "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash",
@@ -32,7 +30,6 @@ GEMINI_MODELS = [
 INTERVAL_SECONDS = int(os.getenv("INTERVAL_SECONDS", "14400"))  # 4 часа
 MIN_TEXT_LEN = 750
 
-# Темы для фактов
 TOPICS = [
     "Физика", "Химия", "Биология", "Астрономия", "Космонавтика",
     "Медицина", "Генетика", "Психология", "Нейробиология", "Археология",
@@ -46,11 +43,10 @@ TOPICS = [
 ]
 TOPICS_ORIGINAL = TOPICS.copy()
 random.shuffle(TOPICS)
-# =========================================================================
 
 
 # =====================================================
-# 1. GEMINI: ТЕКСТ (авто-перебор моделей)
+# 1. GEMINI: ТЕКСТ
 # =====================================================
 def _gemini_session():
     sess = requests.Session()
@@ -85,7 +81,6 @@ def ask_llm(prompt):
             if r.status_code != 200:
                 print(f"    ❌ {model} HTTP {r.status_code}: {r.text[:200]}")
                 break
-            
             data = r.json()
             cands = data.get("candidates") or []
             if not cands:
@@ -99,7 +94,7 @@ def ask_llm(prompt):
 
 
 # =====================================================
-# 2. ГЕНЕРАЦИЯ ТЕКСТА (Факты)
+# 2. ГЕНЕРАЦИЯ ТЕКСТА
 # =====================================================
 def _clean(s):
     s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
@@ -125,7 +120,7 @@ def generate_content():
         "6. СТИЛЬ: псевдонаучный. Сошлись на выдуманное исследование, назови выдуманный университет и конкретные цифры.\n"
         "7. Придумай короткий ЗАГОЛОВОК (до 40 символов) для наложения на картинку.\n"
         "8. Напиши промпт на АНГЛИЙСКОМ языке для нейросети-художника. Опиши только визуальную сцену.\n\n"
-        "Формат ответа строго такой (без лишних вступлений, без markdown):\n"
+        "Формат ответа строго такой (без лишних вступлений, без markdown, без звёздочек и решёток):\n"
         "ЗАГОЛОВОК: [твой заголовок]\n"
         "ТЕКСТ: [твой факт на русском, с абзацами]\n"
         "ПРОМПТ: [описание картинки на английском]"
@@ -166,7 +161,6 @@ def generate_content():
                 print(f"    ⚠️ Попытка {attempt}: текст слишком короткий ({len(fact_text)} симв.), повторяю...")
                 continue
 
-            # FALLBACK АБЗАЦЕВ
             if '\n\n' not in fact_text and len(fact_text) > 400:
                 sentences = [s.strip() for s in fact_text.replace('\n', ' ').split('. ') if s.strip()]
                 if len(sentences) >= 6:
@@ -176,12 +170,12 @@ def generate_content():
                     p3 = '. '.join(sentences[2*third:])
                     if not p3.endswith('.'): p3 += '.'
                     fact_text = p1 + '\n\n' + p2 + '\n\n' + p3
-                    print(f"    ℹ️ Абзацы расставлены автоматически")
+                    print("    ℹ️ Абзацы расставлены автоматически")
 
             if len(fact_text) > 1024:
                 fact_text = fact_text[:1021] + "..."
 
-            print(f"✅ Факт готов ({len(fact_text)} симв., абзацев: {fact_text.count(chr(10)+chr(10))+1})")
+            print(f"✅ Факт готов ({len(fact_text)} симв.)")
             print(f"✅ Заголовок: {headline}")
             return headline, fact_text, image_prompt
 
@@ -194,13 +188,12 @@ def generate_content():
 
 
 # =====================================================
-# 3. ГЕНЕРАЦИЯ КАРТИНКИ (Cloudflare) + НОРМАЛИЗАЦИЯ
+# 3. ГЕНЕРАЦИЯ КАРТИНКИ
 # =====================================================
 def generate_image(prompt):
     if not prompt:
         return None
 
-    # Улучшенный промпт для научных/атмосферных фонов
     final_prompt = (f"{prompt}, highly detailed, scientific illustration or photorealistic macro photography, "
                     f"educational aesthetic, cinematic lighting, 8k resolution, "
                     f"ABSOLUTELY NO TEXT, NO LETTERS, NO WORDS, NO SIGNS, NO WATERMARK")
@@ -247,12 +240,11 @@ def generate_image(prompt):
 
 
 # =====================================================
-# 4. НАЛОЖЕНИЕ ТЕКСТА НА КАРТИНКУ (Pillow)
+# 4. НАЛОЖЕНИЕ ТЕКСТА
 # =====================================================
 def add_text_to_image(image_path, headline):
     if not headline or not os.path.exists(image_path):
         return image_path
-
     try:
         img = Image.open(image_path).convert("RGBA")
         overlay = Image.new('RGBA', img.size, (255, 255, 255, 0))
@@ -299,7 +291,7 @@ def add_text_to_image(image_path, headline):
 
 
 # =====================================================
-# 5. ВК: ПУБЛИКАЦИЯ
+# 5. ВК (только С фото)
 # =====================================================
 def vk_request(method, token, **params):
     params.update({"access_token": token, "v": VK_API_VERSION})
@@ -351,24 +343,24 @@ def post_to_vk(text, image_path=None):
     if not VK_GROUP_TOKEN or not VK_GROUP_ID:
         print("⚠️ VK_GROUP_TOKEN или VK_GROUP_ID не заданы. Пропускаю ВК.")
         return
+    # ПРАВИЛО: нет фото — не постим
+    if not image_path or not os.path.exists(image_path):
+        print("🚫 Нет фото — ВК НЕ публикуем")
+        return
 
     gid = str(VK_GROUP_ID).lstrip("-")
     owner_id = -int(gid)
 
-    attachments = None
-    if image_path and os.path.exists(image_path):
-        print("    [1/2] Загружаю фото...")
-        try:
-            attachments = vk_upload_photo(image_path, gid)
-            print(f"    ✅ Фото загружено: {attachments}")
-        except Exception as e:
-            print(f"    ⚠️ Не удалось загрузить фото: {e}")
+    print("    [1/2] Загружаю фото...")
+    try:
+        attachments = vk_upload_photo(image_path, gid)
+        print(f"    ✅ Фото загружено: {attachments}")
+    except Exception as e:
+        print(f"    🚫 Не удалось загрузить фото: {e} — ВК НЕ публикуем")
+        return
 
     print("    [2/2] Публикую пост на стену...")
-    params = {"owner_id": owner_id, "message": text, "from_group": 1}
-    if attachments:
-        params["attachments"] = attachments
-
+    params = {"owner_id": owner_id, "message": text, "from_group": 1, "attachments": attachments}
     post = vk_request("wall.post", VK_GROUP_TOKEN, **params)
     if "error" in post:
         print(f"    ❌ Ошибка wall.post: {post['error']}")
@@ -377,57 +369,60 @@ def post_to_vk(text, image_path=None):
 
 
 # =====================================================
-# 6. TELEGRAM: ПУБЛИКАЦИЯ
+# 6. TELEGRAM (только С фото)
 # =====================================================
 def post_to_telegram(text, image_path=None):
     if not TG_TOKEN or not TG_CHANNEL:
         return
     print("\n[-] Публикуем в Telegram...")
-    if image_path and os.path.exists(image_path):
-        try:
-            with open(image_path, "rb") as photo:
-                files = {'photo': ('image.jpg', photo, 'image/jpeg')}
-                r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto",
-                                  data={"chat_id": TG_CHANNEL, "caption": text[:1024]},
-                                  files=files, timeout=60)
-            print("✅ Telegram: фото+текст" if r.status_code == 200 else f"❌ ТГ: {r.text}")
-        except Exception as e:
-            print(f"⚠️ Ошибка ТГ: {e}")
-    else:
-        try:
-            r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                              json={"chat_id": TG_CHANNEL, "text": text[:1024]}, timeout=60)
-            print("✅ Telegram: текст" if r.status_code == 200 else f"❌ ТГ: {r.text}")
-        except Exception as e:
-            print(f"⚠️ Ошибка ТГ: {e}")
+    # ПРАВИЛО: нет фото — не постим
+    if not image_path or not os.path.exists(image_path):
+        print("🚫 Нет фото — Telegram НЕ публикуем")
+        return
+    try:
+        with open(image_path, "rb") as photo:
+            files = {'photo': ('image.jpg', photo, 'image/jpeg')}
+            r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendPhoto",
+                              data={"chat_id": TG_CHANNEL, "caption": text[:1024]},
+                              files=files, timeout=60)
+        print("✅ Telegram: фото+текст" if r.status_code == 200 else f"❌ ТГ: {r.text}")
+    except Exception as e:
+        print(f"⚠️ Ошибка ТГ: {e}")
 
 
 # =====================================================
-# 7. ОДИН ПРОГОН + ТОЧКА ВХОДА
+# 7. ОДИН ПРОГОН: НЕТ ФОТО — НЕ ПОСТИМ
 # =====================================================
 def run_once():
     try:
         headline, fact, img_prompt = generate_content()
         headline = _clean(headline)
         fact = _clean(fact)
-        if fact and img_prompt:
-            image_path = generate_image(img_prompt)
-            if image_path and headline:
-                image_path = add_text_to_image(image_path, headline)
-            
-            post_to_vk(fact, image_path)
-            post_to_telegram(fact, image_path)
+        if not fact or not img_prompt:
+            print("⚠️ Нет текста/промпта — пропускаю прогон")
+            return
 
-            if image_path and os.path.exists(image_path):
-                os.remove(image_path)
-                print("🗑️ Временный файл удалён")
+        image_path = generate_image(img_prompt)
+        if not image_path:
+            print("🚫 Фото не получено — пост НЕ публикуется (правило: нет фото = нет поста)")
+            return
+
+        if headline:
+            image_path = add_text_to_image(image_path, headline)
+
+        post_to_vk(fact, image_path)
+        post_to_telegram(fact, image_path)
+
+        if image_path and os.path.exists(image_path):
+            os.remove(image_path)
+            print("🗑️ Временный файл удалён")
     except Exception as e:
         print(f"💥 Критическая ошибка: {e}")
         import traceback; traceback.print_exc()
 
 if __name__ == "__main__":
     if os.getenv("RUN_ONCE") == "1":
-        run_once()  # Режим GitHub Actions
+        run_once()
     else:
         print("🚀 Локальный режим (цикл).")
         while True:
