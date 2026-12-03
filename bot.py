@@ -150,9 +150,9 @@ def generate_content():
             if not fact_text:
                 fact_text = response
 
-            headline = headline.replace("**", "").replace("`", "").strip()
-            fact_text = fact_text.replace("**", "").replace("`", "").strip()
-            image_prompt = image_prompt.replace("**", "").replace("`", "").strip()
+            headline = headline.replace("**", "").replace("*", "").replace("`", "").strip()
+            fact_text = fact_text.replace("**", "").replace("*", "").replace("`", "").strip()
+            image_prompt = image_prompt.replace("**", "").replace("*", "").replace("`", "").strip()
 
             if not image_prompt:
                 print(f"    ⚠️ Попытка {attempt}: модель не дописала ПРОМПТ, повторяю...")
@@ -404,6 +404,8 @@ def post_to_telegram(text, image_path=None):
 def run_once():
     try:
         headline, fact, img_prompt = generate_content()
+        headline = (headline or "").replace("*", "").strip()
+        fact = (fact or "").replace("*", "").strip()
         if fact and img_prompt:
             image_path = generate_image(img_prompt)
             if image_path and headline:
