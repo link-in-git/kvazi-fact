@@ -10,7 +10,7 @@ import textwrap
 from PIL import Image, ImageDraw, ImageFont
 
 # ================= НАСТРОЙКИ =================
-NICHE = os.getenv("NICHE", "insight")
+NICHE = os.getenv("NICHE", "quasifact")
 # insight | archive | aesthetics | quasifact | hallucinations | memes
 
 TG_TOKEN = os.getenv("TG_TOKEN", "")
