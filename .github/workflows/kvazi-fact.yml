@@ -10,19 +10,21 @@ jobs:
   post-meme:
     runs-on: ubuntu-latest
     env:
-      # Включаем режим одного прогона для GitHub Actions
       RUN_ONCE: "1"
-      
-      # Токены и настройки (берутся из Secrets репозитория)
+      NICHE: "quasifact"
+      USED_TOPICS_FILE: "used_topics.json"
       TG_TOKEN: ${{ secrets.TG_TOKEN }}
       TG_CHANNEL: ${{ secrets.TG_CHANNEL }}
+      TG_CHANNEL_URL: ${{ secrets.TG_CHANNEL_URL }}   # ← ДОБАВИТЬ
       VK_TOKEN: ${{ secrets.VK_TOKEN }}
       VK_GROUP_TOKEN: ${{ secrets.VK_GROUP_TOKEN }}
       VK_GROUP_ID: ${{ secrets.VK_GROUP_ID }}
+      VK_GROUP_URL: ${{ secrets.VK_GROUP_URL }}       # ← ДОБАВИТЬ
       CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
       CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GEMINI_PROXY: "" # На серверах GitHub VPN не нужен, IP не российский
+      GEMINI_PROXY: ""
+      IMAGE_ENGINE: "gemini"
       
     steps:
       # 1. Скачиваем код репозитория
