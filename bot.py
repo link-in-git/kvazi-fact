@@ -1041,4 +1041,4 @@ if __name__ == "__main__":
         print(f"🚀 локальный цикл, ниша={NICHE}")
         while True:
             run_once()
-            time.sleep(10800)
+            time.sleep(14400)
