@@ -310,13 +310,13 @@ PROOFREAD_PROMPT = """
 # =====================================================
 # 0. ОЧИСТКА + САНИТАР + ФОРМАТИРОВАНИЕ
 # =====================================================
+HYP = r"[-‐‑‒﹘﹣－]"
+NL = r"(?:\r\n|\n| | ||)+"
+
 def _clean(s):
     s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
-    # юникодные переносы строк -> обычные
-    s = s.replace("\u2028", "\n").replace("\u2029", "\n")
-    # все варианты дефиса -> ASCII '-', чтобы сшивка и дедуп их видели
-    for h in ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
-              "\uFE58", "\uFE63", "\uFF0D", "\u00AD"):
+    s = s.replace(" ", "\n").replace(" ", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    for h in ("‐", "‑", "‒", "﹘", "﹣", "－", "­"):
         s = s.replace(h, "-")
     s = unicodedata.normalize("NFKC", s)
     s = "".join(ch for ch in s
@@ -324,12 +324,11 @@ def _clean(s):
                 and not (0x1D00 <= ord(ch) <= 0x1D7F))
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
 
-
 def format_post(text):
     text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
-    # сшиваем разорванные дефисные слова ЛЮБОЙ глубины переноса (в т.ч. через пустую строку) ДО разбивки
-    text = re.sub(r"([а-яёa-z])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
-    text = re.sub(r"([а-яёa-z])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
+    # сшиваем дефисные разрывы (ASCII и юникодные дефисы) через ЛЮБЫЕ переносы, включая пустые строки
+    text = re.sub(r"([а-яёa-z])" + HYP + r"\s*" + NL + r"\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
+    text = re.sub(r"([а-яёa-z])\s*" + NL + r"\s*" + HYP + r"([а-яёa-z])", r"\1-\2", text, flags=re.I)
     paras = re.split(r"\n\s*\n", text)
     merged = [re.sub(r"\s*\n\s*", " ", p).strip() for p in paras]
     text = "\n\n".join(p for p in merged if p)
