@@ -312,11 +312,18 @@ PROOFREAD_PROMPT = """
 # =====================================================
 def _clean(s):
     s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
+    # юникодные переносы строк -> обычные
+    s = s.replace("\u2028", "\n").replace("\u2029", "\n")
+    # все варианты дефиса -> ASCII '-', чтобы сшивка и дедуп их видели
+    for h in ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
+              "\uFE58", "\uFE63", "\uFF0D", "\u00AD"):
+        s = s.replace(h, "-")
     s = unicodedata.normalize("NFKC", s)
     s = "".join(ch for ch in s
                 if unicodedata.category(ch) not in ("Mn", "Cf", "Co")
                 and not (0x1D00 <= ord(ch) <= 0x1D7F))
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
+
 
 def format_post(text):
     text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
