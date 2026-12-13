@@ -325,13 +325,25 @@ def _clean(s):
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
 
 def format_post(text):
+    # нормализуем экзотические переносы и дефисы-варианты к обычным
+    text = text.replace(" ", "\n").replace(" ", "\n").replace("\r\n", "\n").replace("\r", "\n")
+    for h in ("‐", "‑", "‒", "", "﹣", "－", "­"):
+        text = text.replace(h, "-")
     text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
-    # сшиваем дефисные разрывы (ASCII и юникодные дефисы) через ЛЮБЫЕ переносы, включая пустые строки
-    text = re.sub(r"([а-яёa-z])" + HYP + r"\s*" + NL + r"\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
-    text = re.sub(r"([а-яёa-z])\s*" + NL + r"\s*" + HYP + r"([а-яёa-z])", r"\1-\2", text, flags=re.I)
+    # если модель всё же разбила слово переносом — сшиваем (страховка)
+    text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
+    text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
     paras = re.split(r"\n\s*\n", text)
     merged = [re.sub(r"\s*\n\s*", " ", p).strip() for p in paras]
-    text = "\n\n".join(p for p in merged if p)
+    merged = [p for p in merged if p]
+    out = []
+    for p in merged:
+        if out and (p.startswith("-")
+                    or (p[:1].islower() and not out[-1].endswith((".", "!", "?", "…", ":")))):
+            out[-1] = (out[-1] + p) if p.startswith("-") else (out[-1] + " " + p)
+        else:
+            out.append(p)
+    text = "\n\n".join(out)
     text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF☀-])", r"\n\1", text)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     blocks = []
@@ -340,7 +352,11 @@ def format_post(text):
             blocks[-1] = blocks[-1] + "\n" + ln
         else:
             blocks.append(ln)
-    return "\n\n".join(blocks)
+    text = "\n\n".join(blocks)
+    # ГЛАВНОЕ: внутрисловные дефисы -> НЕразрывный U+2011,
+    # чтобы ВК/Telegram НЕ переносили строку по дефису («из-за», «когда-нибудь», «Квази-Факт»)
+    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "‑", text, flags=re.I)
+    return text
 
 
 # =====================================================
