@@ -310,27 +310,38 @@ PROOFREAD_PROMPT = """
 # =====================================================
 # 0. ОЧИСТКА + САНИТАР + ФОРМАТИРОВАНИЕ
 # =====================================================
-HYP = r"[-‐‑‒﹘﹣－]"
-NL = r"(?:\r\n|\n| | ||)+"
+# ================= КОНСТАНТЫ (только escape, никаких литеральных невидимых символов) =================
+LINE_SEPS = (" ", " ", "", "")
+HYPHEN_VARIANTS = ("‐", "‑", "‒", "–", "—", "―",
+                   "﹘", "﹣", "－", "­")
+
 
 def _clean(s):
     s = (s or "").replace("**", "").replace("*", "").replace("#", "").replace("`", "")
-    s = s.replace(" ", "\n").replace(" ", "\n").replace("\r\n", "\n").replace("\r", "\n")
-    for h in ("‐", "‑", "‒", "﹘", "﹣", "－", "­"):
-        s = s.replace(h, "-")
+    for ls in LINE_SEPS:
+        if ls:
+            s = s.replace(ls, "\n")
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    for h in HYPHEN_VARIANTS:
+        if h:                      # защита от пустой строки (иначе дефис между каждым символом)
+            s = s.replace(h, "-")
     s = unicodedata.normalize("NFKC", s)
     s = "".join(ch for ch in s
                 if unicodedata.category(ch) not in ("Mn", "Cf", "Co")
                 and not (0x1D00 <= ord(ch) <= 0x1D7F))
     return "\n".join(ln.strip() for ln in s.split("\n")).strip()
 
+
 def format_post(text):
-    # нормализуем экзотические переносы и дефисы-варианты к обычным
-    text = text.replace(" ", "\n").replace(" ", "\n").replace("\r\n", "\n").replace("\r", "\n")
-    for h in ("‐", "‑", "‒", "", "﹣", "－", "­"):
-        text = text.replace(h, "-")
+    for ls in LINE_SEPS:
+        if ls:
+            text = text.replace(ls, "\n")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    for h in HYPHEN_VARIANTS:
+        if h:
+            text = text.replace(h, "-")
     text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
-    # если модель всё же разбила слово переносом — сшиваем (страховка)
+    # страховка: сшиваем реальные дефисные разрывы через любые переносы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
     paras = re.split(r"\n\s*\n", text)
@@ -344,6 +355,7 @@ def format_post(text):
         else:
             out.append(p)
     text = "\n\n".join(out)
+    # эмодзи-якоря: класс ТОЛЬКО эмодзи (без дефиса внутри!)
     text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF☀-])", r"\n\1", text)
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     blocks = []
@@ -353,8 +365,7 @@ def format_post(text):
         else:
             blocks.append(ln)
     text = "\n\n".join(blocks)
-    # ГЛАВНОЕ: внутрисловные дефисы -> НЕразрывный U+2011,
-    # чтобы ВК/Telegram НЕ переносили строку по дефису («из-за», «когда-нибудь», «Квази-Факт»)
+    # внутрисловные дефисы -> НЕразрывный U+2011 (ВК/ТГ не переносят по нему строку)
     text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "‑", text, flags=re.I)
     return text
 
