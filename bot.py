@@ -311,9 +311,12 @@ PROOFREAD_PROMPT = """
 # 0. ОЧИСТКА + САНИТАР + ФОРМАТИРОВАНИЕ
 # =====================================================
 # ================= КОНСТАНТЫ (только escape, никаких литеральных невидимых символов) =================
-LINE_SEPS = (" ", " ", "", "")
-HYPHEN_VARIANTS = ("‐", "‑", "‒", "–", "—", "―",
-                   "﹘", "﹣", "－", "­")
+import re
+import unicodedata
+
+LINE_SEPS = ("\u2028", "\u2029", "\u000b", "\u000c")
+HYPHEN_VARIANTS = ("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
+                   "\ufe58", "\ufe63", "\uff0d", "\u00ad")
 
 
 def _clean(s):
@@ -341,12 +344,15 @@ def format_post(text):
         if h:
             text = text.replace(h, "-")
     text = re.sub(r"\s*(🔓|🔒)\s*", r"\n\1 ", text)
+
     # страховка: сшиваем реальные дефисные разрывы через любые переносы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
+
     paras = re.split(r"\n\s*\n", text)
     merged = [re.sub(r"\s*\n\s*", " ", p).strip() for p in paras]
     merged = [p for p in merged if p]
+
     out = []
     for p in merged:
         if out and (p.startswith("-")
@@ -355,20 +361,28 @@ def format_post(text):
         else:
             out.append(p)
     text = "\n\n".join(out)
+
+    # внутрисловные дефисы -> НЕразрывный U+2011 (ВК/ТГ не переносят по нему строку)
+    # ВАЖНО: это делаем ДО эмодзи-шага, чтобы дефисы уже не могли оторваться
+    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
+
     # эмодзи-якоря: класс ТОЛЬКО эмодзи (без дефиса внутри!)
-    text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF☀-])", r"\n\1", text)
+    text = re.sub(r"(?<!\n)([\U0001F300-\U0001FAFF\u2600])", r"\n\1", text)
+
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
     blocks = []
     for ln in lines:
-        if blocks and blocks[-1].startswith("📌"):
-            blocks[-1] = blocks[-1] + "\n" + ln
+        if blocks and (blocks[-1].startswith("📌") or ln.startswith("-")):
+            sep = "" if ln.startswith("-") else "\n"
+            blocks[-1] = blocks[-1] + sep + ln
         else:
             blocks.append(ln)
     text = "\n\n".join(blocks)
-    # внутрисловные дефисы -> НЕразрывный U+2011 (ВК/ТГ не переносят по нему строку)
-    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "‑", text, flags=re.I)
-    return text
 
+    # финальная страховка: если дефис всё-таки оторвался — сшиваем и делаем неразрывным
+    text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-(?=[а-яёa-z])", r"\1\u2011", text, flags=re.I)
+
+    return text
 
 # =====================================================
 # 1. ИСТОРИЯ + ЗАЩИТА ОТ ПОВТОРОВ
