@@ -745,6 +745,7 @@ def vk_upload_photo(image_path, gid):
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
     )
+
     for t in range(1, 5):
         try:
             up = vk_request("photos.getWallUploadServer", VK_TOKEN, group_id=gid)
@@ -758,7 +759,7 @@ def vk_upload_photo(image_path, gid):
             sess.proxies = {}
             sess.headers.update({
                 "User-Agent": ua,
-                "Accept": "*/*",
+                "Accept": "application/json, text/javascript, */*; q=0.01",
                 "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
                 "Origin": "https://vk.com",
                 "Referer": "https://vk.com/",
@@ -767,7 +768,7 @@ def vk_upload_photo(image_path, gid):
             with open(image_path, "rb") as f:
                 r = sess.post(
                     upload_url,
-                    files={"file1": ("photo.jpg", f, "image/jpeg")},
+                    files={"photo": ("photo.jpg", f, "image/jpeg")},
                     timeout=(15, 120),
                 )
 
@@ -790,7 +791,10 @@ def vk_upload_photo(image_path, gid):
 
             ph = save["response"][0]
             if ph["owner_id"] > 0:
-                print(f"    ⚠️ фото на личной стене (owner={ph['owner_id']}) — добавьте владельца токена в руководители!")
+                print(
+                    f"    ⚠️ фото на личной стене (owner={ph['owner_id']}) — "
+                    "добавьте владельца токена в руководители!"
+                )
             return f"photo{ph['owner_id']}_{ph['id']}"
 
         except Exception as e:
