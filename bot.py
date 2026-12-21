@@ -740,39 +740,64 @@ def vk_request(method, token, **params):
 
 def vk_upload_photo(image_path, gid):
     last = None
-    for t in range(1, 4):
+    ua = (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    )
+    for t in range(1, 5):
         try:
             up = vk_request("photos.getWallUploadServer", VK_TOKEN, group_id=gid)
-            if "error" in up:
-                raise RuntimeError(f"getWallUploadServer: {up['error']}")
+            if "error" in up or not up.get("response", {}).get("upload_url"):
+                raise RuntimeError(f"getWallUploadServer: {up.get('error') or up}")
+
             upload_url = up["response"]["upload_url"]
+
             sess = requests.Session()
+            sess.trust_env = False
             sess.proxies = {}
+            sess.headers.update({
+                "User-Agent": ua,
+                "Accept": "*/*",
+                "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+                "Origin": "https://vk.com",
+                "Referer": "https://vk.com/",
+            })
+
             with open(image_path, "rb") as f:
                 r = sess.post(
                     upload_url,
-                    files={"file1": ("upload.jpg", f, "image/jpeg")},
-                    timeout=120,
+                    files={"file1": ("photo.jpg", f, "image/jpeg")},
+                    timeout=(15, 120),
                 )
+
+            if r.status_code != 200:
+                raise RuntimeError(f"upload HTTP {r.status_code}: {r.text[:200]!r}")
+
             try:
                 ud = r.json()
             except Exception:
                 raise RuntimeError(f"upload не JSON ({r.status_code}): {r.text[:200]!r}")
+
             if "error" in ud:
                 raise RuntimeError(f"upload: {ud['error']}")
             if not ud.get("photo"):
                 raise RuntimeError(f"пустой photo: {ud}")
+
             save = vk_request("photos.saveWallPhoto", VK_TOKEN, group_id=gid, **ud)
-            if "error" in save:
-                raise RuntimeError(f"saveWallPhoto: {save['error']}")
+            if "error" in save or not save.get("response"):
+                raise RuntimeError(f"saveWallPhoto: {save.get('error') or save}")
+
             ph = save["response"][0]
             if ph["owner_id"] > 0:
                 print(f"    ⚠️ фото на личной стене (owner={ph['owner_id']}) — добавьте владельца токена в руководители!")
             return f"photo{ph['owner_id']}_{ph['id']}"
+
         except Exception as e:
             last = e
-            print(f"    ⚠️ загрузка {t}/3: {e}")
+            print(f"    ⚠️ загрузка {t}/4: {e}")
             time.sleep(2 * t)
+
     raise RuntimeError(f"фото не загружено: {last}")
 
 
