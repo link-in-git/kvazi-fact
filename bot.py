@@ -2,6 +2,7 @@ import requests
 import time
 import random
 import os
+import sys
 import base64
 import io
 import json
@@ -34,25 +35,19 @@ IMAGE_ENGINE = os.getenv("IMAGE_ENGINE", "gemini")
 
 USED_TOPICS_FILE = os.getenv("USED_TOPICS_FILE", "used_topics.json")
 MAX_USED_TOPICS = 1000
+SUBJECT_WINDOW = 30          # subject уникален только в окне последних 30 постов
+DEDUP_WINDOW = 60            # fp/схожесть проверяем по последним 60
 
-GARBLE_RE = re.compile(r"[\u0300-\u036f\u1d00-\ud7ff\u200b-\u200f\ufeff\u00ad\u2060]")
-LINE_SEPS = ("\u2028", "\u2029", "\u000b", "\u000c")
-HYPHEN_VARIANTS = (
-    "\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015",
-    "\ufe58", "\ufe63", "\uff0d", "\u00ad"
-)
-
-EMOJI_CHARS = (
-    r"\U0001F000-\U0001FAFF"
-    r"\u2600-\u27BF"
-    r"\u2B00-\u2BFF"
-)
+GARBLE_RE = re.compile(r"[̀-ͯᴀ-퟿​-‏﻿­⁠]")
+LINE_SEPS = (" ", " ", "", "")
+HYPHEN_VARIANTS = ("‐", "‑", "‒", "–", "—", "―", "﹘", "﹣", "－", "­")
+EMOJI_CHARS = r"\U0001F000-\U0001FAFF☀-➿⬀-⯿"
 
 COMMON_RULES = """
 
 ОБЩИЕ ПРАВИЛА ТЕКСТА:
 - Чистый русский, обычные слова; БЕЗ спецсимволов, невидимых знаков, надстрочных/подстрочных модификаторов и искажений.
-- Внутри абзаца НЕ делай переносов строк и НЕ разрывай слова (особенно дефисные like когда-нибудь, из-за); абзацы разделяй только пустой строкой.
+- Внутри абзаца НЕ делай переносов строк и НЕ разрывай слова (особенно дефисные); абзацы разделяй только пустой строкой.
 - Перед выводом проверь орфографию КАЖДОГО слова заголовка и текста; никаких опечаток и транслитераций.
 """
 
@@ -143,6 +138,20 @@ QUASIFACT_PROMPT = """
 ПРОМПТ: [англ. сцена маслом]
 """
 
+FALLBACK_PROMPT = """
+Напиши короткий выдуманный, но правдоподобный «научный» факт для развлекательного канала «Квази-Факт».
+Всё выдумано: исследование, университет, цифры. Не используй реальные исследования/учёных/институты.
+Хук отдельной строкой; 2 абзаца через пустую строку с эмодзи (🔬 🧪 📊), 300-600 симв; финал вопрос + мягкий призыв подписаться.
+Без слов с дефисом, без переносов строк внутри абзаца.
+ЗАГОЛОВОК до 40 символов. ПРОМПТ англ. до 25 слов, начни с
+'Scientific illustration oil painting, visible brushstrokes, palette knife texture,'; без текста.
+Формат строго:
+ТЕМА: [...]
+ЗАГОЛОВОК: [...]
+ТЕКСТ: [...]
+ПРОМПТ: [...]
+"""
+
 PROOFREAD_PROMPT = """
 Ты — корректор. Заголовок: {headline}
 Исправь ВСЕ опечатки и орфографические ошибки; каждое слово — реальное русское слово в правильной форме.
@@ -175,7 +184,7 @@ def _fix_tofu_emoji(s):
     for k, v in repl.items():
         s = s.replace(k, v)
     s = re.sub(r"[\U0001FA70-\U0001FAFF]", "", s or "")
-    return s.replace("\ufe0f", "")
+    return s.replace("️", "")
 
 
 def _clean(s):
@@ -207,11 +216,9 @@ def format_post(text):
         if h:
             text = text.replace(h, "-")
 
-    # Сшиваем дефисные разрывы
     text = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", text, flags=re.I)
     text = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-([а-яёa-z])", r"\1-\2", text, flags=re.I)
 
-    # Любой эмодзи в середине текста -> новый абзац
     text = re.sub(rf"(?<=[.!?…])\s+([{EMOJI_CHARS}])", r"\n\n\1", text)
     text = re.sub(rf"[ \t]+([{EMOJI_CHARS}])", r"\n\n\1", text)
     text = re.sub(rf"(?<!\n)([{EMOJI_CHARS}])", r"\n\n\1", text)
@@ -235,14 +242,10 @@ def format_post(text):
             blocks.append(ln)
 
     text = "\n\n".join(blocks)
-
-    # 📌 / Сохрани + вопрос с новой строки без пустой строки
     text = re.sub(r"((?:📌|❌|✅)\s*Сохрани[^\n]*?[.!])\s+(?=[А-ЯЁA-Z])", r"\1\n", text)
     text = re.sub(r"(📌[^\n]+)\n\n+", r"\1\n", text)
     text = re.sub(r"((?:❌|✅)\s*Сохрани[^\n]+)\n\n+", r"\1\n", text)
-
-    # Внутрисловные дефисы -> неразрывный U+2011 (ВК не рвёт слова)
-    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", text, flags=re.I)
+    text = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "‑", text, flags=re.I)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return text
 
@@ -255,12 +258,12 @@ def final_text(t):
     t = t.replace("\r\n", "\n").replace("\r", "\n")
     t = re.sub(r"([а-яёa-z,;:])\s*\n+\s*-\s*([а-яёa-z])", r"\1-\2", t, flags=re.I)
     t = re.sub(r"([а-яёa-z,;:])-\s*\n+\s*([а-яёa-z])", r"\1-\2", t, flags=re.I)
-    t = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "\u2011", t, flags=re.I)
+    t = re.sub(r"(?<=[а-яёa-z])-(?=[а-яёa-z])", "‑", t, flags=re.I)
     return t
 
 
 # =====================================================
-# 1. ИСТОРИЯ + МЯГКИЙ ДЕДУП
+# 1. ИСТОРИЯ + ДЕДУП (окна, ослабленные пороги)
 # =====================================================
 STOPWORDS = {
     "для","или","при","без","под","над","про","что","как","это","тот","эта","эти",
@@ -338,12 +341,7 @@ def load_history():
                             d["subject"] = subject_of(d.get("theme", ""), d.get("headline", ""))
                         out.append(d)
                     elif isinstance(d, str):
-                        out.append({
-                            "theme": d,
-                            "headline": "",
-                            "subject": subject_of(d),
-                            "fp": _fp_of(d, ""),
-                        })
+                        out.append({"theme": d, "headline": "", "subject": subject_of(d), "fp": _fp_of(d, "")})
             return out
         except Exception:
             pass
@@ -363,52 +361,47 @@ USED_SET = {
     " ".join(d.get("theme", "").lower().split()).strip().rstrip(".,!?;:")
     for d in HISTORY
 }
-USED_SUBJECTS = {d.get("subject") for d in HISTORY if d.get("subject")}
+
+
+def recent_subjects():
+    return {d.get("subject") for d in HISTORY[-SUBJECT_WINDOW:] if d.get("subject")}
 
 
 def too_similar(theme, headline):
     nh = (headline or "").strip().lower()
     if nh and any(nh == d.get("headline", "").strip().lower() for d in HISTORY):
         return True
-
     nt = _key_tokens(f"{theme} {headline}")
     if not nt:
         return True
-
     n_norm = _norm_sorted_str(f"{theme} {headline}")
     n_theme_norm = _norm_sorted_str(theme)
-
-    for d in HISTORY:
+    for d in HISTORY[-DEDUP_WINDOW:]:
         d_theme = d.get("theme", "")
         d_head = d.get("headline", "")
         ot = set(d.get("fp") or []) or _key_tokens(f"{d_theme} {d_head}")
         if not ot:
             continue
-
         inter = len(nt & ot)
         min_len = min(len(nt), len(ot))
         contain = inter / min_len
         jaccard = inter / len(nt | ot)
-
         if min_len <= 2:
             if inter >= 1 and contain >= 0.99:
                 return True
         else:
-            if contain >= 0.66 or jaccard >= 0.50:
+            if contain >= 0.80 or jaccard >= 0.65:
                 return True
-
         d_norm = _norm_sorted_str(f"{d_theme} {d_head}")
-        if n_norm and d_norm and SequenceMatcher(None, n_norm, d_norm).ratio() >= 0.80:
+        if n_norm and d_norm and SequenceMatcher(None, n_norm, d_norm).ratio() >= 0.88:
             return True
-
         d_theme_norm = _norm_sorted_str(d_theme)
-        if n_theme_norm and d_theme_norm and SequenceMatcher(None, n_theme_norm, d_theme_norm).ratio() >= 0.78:
+        if n_theme_norm and d_theme_norm and SequenceMatcher(None, n_theme_norm, d_theme_norm).ratio() >= 0.86:
             return True
-
     return False
 
 
-def build_history_block(limit=100):
+def build_history_block(limit=60):
     items = []
     for d in HISTORY[-limit:]:
         th = (d.get("theme") or "").strip()
@@ -435,7 +428,7 @@ def variety_block():
 
 
 # =====================================================
-# 2. GEMINI (ТЕКСТ)
+# 2. GEMINI (ТЕКСТ) — backoff на 429
 # =====================================================
 def _extract(response, marker, next_markers, clean=True):
     i = response.find(marker)
@@ -462,52 +455,48 @@ def _gemini_call(model, prompt, sess):
     gen_cfg = {"temperature": 0.9, "maxOutputTokens": 4096}
     if "2.5" in model:
         gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
-    body = {
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": gen_cfg,
-    }
-    r = sess.post(url, json=body, timeout=(15, 240))
+    body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg}
+    r = sess.post(url, json=body, timeout=(15, 120))
     if r.status_code == 400 and "thinkingConfig" in body["generationConfig"]:
         body["generationConfig"].pop("thinkingConfig", None)
-        r = sess.post(url, json=body, timeout=(15, 240))
+        r = sess.post(url, json=body, timeout=(15, 120))
     return r
 
 
 def _ask_once(prompt):
     sess = _gemini_session()
     for model in GEMINI_MODELS:
-        try:
-            r = _gemini_call(model, prompt, sess)
-        except requests.exceptions.Timeout:
-            print(f"    ⚠️ {model}: таймаут, след. модель...")
-            continue
-        if r.status_code == 404:
-            print(f"    ⚠️ {model}: нет модели, пропускаю...")
-            continue
-        if r.status_code == 429:
-            print(f"    ⚠️ {model}: 429 (лимит), пробую следующую...")
-            continue
-        if r.status_code == 503:
-            print(f"    ⚠️ {model}: 503 (перегрузка), жду 10с...")
-            time.sleep(10)
-            continue
-        if r.status_code != 200:
-            print(f"    ❌ {model} HTTP {r.status_code}: {r.text[:200]}")
-            continue
-        data = r.json()
-        cands = data.get("candidates") or []
-        if not cands:
-            print(f"    ⚠️ {model}: пустой ответ (возможно, блокировка)")
-            continue
-        cand = cands[0]
-        finish = cand.get("finishReason", "")
-        if finish in ("MAX_TOKENS", "SAFETY", "RECITATION"):
-            print(f"    ⚠️ {model}: ответ оборван/заблокирован ({finish}), пробую следующую...")
-            continue
-        parts = cand.get("content", {}).get("parts", [])
-        text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
-        if text:
-            return text
+        for attempt in range(1, 3):
+            try:
+                r = _gemini_call(model, prompt, sess)
+            except requests.exceptions.Timeout:
+                print(f"    ⚠️ {model}: таймаут, след. модель...")
+                break
+            if r.status_code == 404:
+                break
+            if r.status_code == 429:
+                wait = 15 + attempt * 10
+                print(f"    ⚠️ {model}: 429, жду {wait}с (попытка {attempt}/2)...")
+                time.sleep(wait)
+                continue
+            if r.status_code == 503:
+                time.sleep(8)
+                continue
+            if r.status_code != 200:
+                print(f"    ❌ {model} HTTP {r.status_code}: {r.text[:150]}")
+                break
+            data = r.json()
+            cands = data.get("candidates") or []
+            if not cands:
+                break
+            cand = cands[0]
+            if cand.get("finishReason", "") in ("MAX_TOKENS", "SAFETY", "RECITATION"):
+                break
+            parts = cand.get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            if text:
+                return text
+            break
     return ""
 
 
@@ -548,57 +537,62 @@ def proofread_headline(headline):
 # =====================================================
 # 3. ГЕНЕРАЦИЯ ПОСТА
 # =====================================================
-def generate_post():
-    print(f"\n[{time.strftime('%H:%M:%S')}] Квази-Факт, генерирую (в базе {len(HISTORY)} тем)")
-    for attempt in range(1, 6):
+def _try_prompt(prompt, attempts, tag):
+    for attempt in range(1, attempts + 1):
         try:
-            prompt = QUASIFACT_PROMPT + COMMON_RULES + variety_block() + build_history_block(100)
             response = ask_llm(prompt)
-            raw_text = _extract(response, "ТЕКСТ:", ["ПРОМПТ:"], clean=False)
-
-            if len(GARBLE_RE.findall(raw_text)) > 10:
-                print(f"    ⚠️ Попытка {attempt}: сильное искажение символов, перегенерирую...")
+            if not response:
+                print(f"    ⚠️ {tag} попытка {attempt}: модель не ответила")
+                time.sleep(2 * attempt)
                 continue
-
+            raw_text = _extract(response, "ТЕКСТ:", ["ПРОМПТ:"], clean=False)
+            if len(GARBLE_RE.findall(raw_text)) > 10:
+                print(f"    ⚠️ {tag} попытка {attempt}: сильное искажение символов")
+                continue
             theme = _extract(response, "ТЕМА:", ["ЗАГОЛОВОК:", "ТЕКСТ:", "ПРОМПТ:"])
             headline = _extract(response, "ЗАГОЛОВОК:", ["ТЕКСТ:", "ПРОМПТ:"])
             text = _clean(raw_text)
-            img_prompt = _extract(response, "ПРОМПТ:", [])
-
             if not theme or not text:
-                print(f"    ⚠️ Попытка {attempt}: неполный ответ. Сырой: {response[:300]!r}")
+                print(f"    ⚠️ {tag} попытка {attempt}: неполный формат")
                 continue
+            if not _is_complete_text(text):
+                print(f"    ⚠️ {tag} попытка {attempt}: текст оборван/короткий (len={len(text)})")
+                continue
+            img_prompt = _extract(response, "ПРОМПТ:", [])
             if not img_prompt:
                 img_prompt = f"{theme}, {headline}"
-
-            if not _is_complete_text(text):
-                print(f"    ⚠️ Попытка {attempt}: текст оборван или слишком короткий (len={len(text)})")
-                continue
-
             headline = proofread_headline(headline)
             norm = " ".join(theme.lower().split()).strip().rstrip(".,!?;:")
             subj = subject_of(theme, headline)
-
-            if norm in USED_SET or too_similar(theme, headline) or (subj and subj in USED_SUBJECTS):
-                print(f"    ⚠️ Попытка {attempt}: тема/subject уже были, повторяю...")
+            if norm in USED_SET or too_similar(theme, headline):
+                print(f"    ⚠️ {tag} попытка {attempt}: повтор/перефраз ({theme!r})")
                 continue
-
+            if subj and subj in recent_subjects():
+                print(f"    ⚠️ {tag} попытка {attempt}: subject «{subj}» был в последних {SUBJECT_WINDOW} постах")
+                continue
             fp = _fp_of(theme, headline)
             HISTORY.append({"theme": norm, "headline": headline, "subject": subj, "fp": fp})
             USED_SET.add(norm)
-            if subj:
-                USED_SUBJECTS.add(subj)
             save_history(HISTORY)
             print(f"✅ Пост готов! Тема: «{theme}»")
             return headline, text, img_prompt
         except Exception as e:
-            print(f"❌ Ошибка ИИ (попытка {attempt}): {e}")
-            time.sleep(3 * attempt)
+            print(f"❌ {tag} ошибка (попытка {attempt}): {e}")
+            time.sleep(2 * attempt)
     return "", "", ""
 
 
+def generate_post():
+    print(f"\n[{time.strftime('%H:%M:%S')}] Квази-Факт, генерирую (в базе {len(HISTORY)} тем)")
+    h, t, p = _try_prompt(QUASIFACT_PROMPT + COMMON_RULES + variety_block() + build_history_block(60), 4, "основной")
+    if not t:
+        print("    ⚠️ Основной промпт не дал поста — пробую запасной...")
+        h, t, p = _try_prompt(FALLBACK_PROMPT + COMMON_RULES + build_history_block(60), 2, "запасной")
+    return h, t, p
+
+
 # =====================================================
-# 4. КАРТИНКИ
+# 4. КАРТИНКИ (урезанные ретраи)
 # =====================================================
 def _final_prompt(prompt):
     return f"{QUASIFACT_STYLE_PREFIX}{prompt}{OIL_SUFFIX}"
@@ -607,53 +601,48 @@ def _final_prompt(prompt):
 def generate_image_gemini(prompt):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_IMAGE_MODEL}:generateContent"
     sess = _gemini_session()
-    for attempt in range(1, 5):
+    for attempt in range(1, 3):
         try:
-            r = sess.post(
-                url,
-                json={"contents": [{"parts": [{"text": _final_prompt(prompt)}]}]},
-                timeout=(15, 240),
-            )
+            r = sess.post(url, json={"contents": [{"parts": [{"text": _final_prompt(prompt)}]}]},
+                          timeout=(15, 120))
             if r.status_code in (429, 503):
-                print(f"    ⚠️ Gemini-image {r.status_code}, жду 30с ({attempt}/4)...")
-                time.sleep(30)
+                print(f"    ⚠️ Gemini-image {r.status_code}, жду 15с ({attempt}/2)...")
+                time.sleep(15)
                 continue
             if r.status_code == 404:
                 return None
             if r.status_code != 200:
-                print(f"    ⚠️ Gemini-image HTTP {r.status_code}: {r.text[:200]}")
-                time.sleep(3 * attempt)
+                print(f"    ⚠️ Gemini-image HTTP {r.status_code}")
+                time.sleep(3)
                 continue
             for cand in r.json().get("candidates", []):
                 for part in cand.get("content", {}).get("parts", []):
                     inline = part.get("inlineData") or part.get("inline_data")
                     if inline and inline.get("data"):
                         img = Image.open(io.BytesIO(base64.b64decode(inline["data"]))).convert("RGB")
-                        img.save("temp_post.jpg", format="JPEG", quality=92, optimize=False, progressive=False)
+                        img.save("temp_post.jpg", format="JPEG", quality=92)
                         print(f"✅ Gemini-картинка ({os.path.getsize('temp_post.jpg')} байт)")
                         return "temp_post.jpg"
-            time.sleep(3 * attempt)
+            time.sleep(3)
         except Exception as e:
             print(f"    ⚠️ Gemini-image: {e}")
-            time.sleep(3 * attempt)
+            time.sleep(3)
     return None
 
 
 def generate_image_cloudflare(prompt):
-    url = (
-        f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}"
-        f"/ai/run/@cf/black-forest-labs/flux-1-schnell"
-    )
+    url = (f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT_ID}"
+           f"/ai/run/@cf/black-forest-labs/flux-1-schnell")
     sess = requests.Session()
     sess.headers.update({"Authorization": f"Bearer {CF_API_TOKEN}"})
     sess.proxies = {}
-    for attempt in range(1, 4):
-        print(f"[-] Cloudflare-картинка ({attempt}/3)...")
+    for attempt in range(1, 3):
+        print(f"[-] Cloudflare-картинка ({attempt}/2)...")
         try:
-            r = sess.post(url, json={"prompt": _final_prompt(prompt)}, timeout=(10, 180))
+            r = sess.post(url, json={"prompt": _final_prompt(prompt)}, timeout=(10, 90))
             if r.status_code != 200:
-                print(f"⚠️ Cloudflare HTTP {r.status_code}: {r.text[:150]}")
-                time.sleep(2 * attempt)
+                print(f"⚠️ Cloudflare HTTP {r.status_code}")
+                time.sleep(2)
                 continue
             ct = r.headers.get("Content-Type", "")
             img_bytes = None
@@ -665,15 +654,15 @@ def generate_image_cloudflare(prompt):
             elif "image" in ct:
                 img_bytes = r.content
             if not img_bytes:
-                time.sleep(2 * attempt)
+                time.sleep(2)
                 continue
             img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-            img.save("temp_post.jpg", format="JPEG", quality=92, optimize=False, progressive=False)
+            img.save("temp_post.jpg", format="JPEG", quality=92)
             print(f"✅ Cloudflare-картинка ({os.path.getsize('temp_post.jpg')} байт)")
             return "temp_post.jpg"
         except Exception as e:
             print(f"⚠️ Cloudflare: {e}")
-            time.sleep(3 * attempt)
+            time.sleep(3)
     return None
 
 
@@ -682,7 +671,7 @@ def make_image(prompt):
         img = generate_image_gemini(prompt)
         if img:
             return img
-        print("    ⚠️ Gemini не смог, аварийно Cloudflare...")
+        print("    ⚠️ Gemini не смог, пробую Cloudflare...")
     return generate_image_cloudflare(prompt)
 
 
@@ -696,12 +685,9 @@ def add_text_to_image(image_path, headline):
         img = Image.open(image_path).convert("RGBA")
         w, h = img.size
         font = None
-        for path in [
-            "C:\\Windows\\Fonts\\arialbd.ttf",
-            "C:\\Windows\\Fonts\\arial.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        ]:
+        for path in ["C:\\Windows\\Fonts\\arialbd.ttf", "C:\\Windows\\Fonts\\arial.ttf",
+                     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]:
             try:
                 font = ImageFont.truetype(path, 48)
                 break
@@ -709,7 +695,6 @@ def add_text_to_image(image_path, headline):
                 continue
         if font is None:
             font = ImageFont.load_default()
-
         lines = textwrap.wrap(headline, width=22) or [headline]
         lh, pad = 58, 28
         box = len(lines) * lh + pad * 2
@@ -740,70 +725,48 @@ def vk_request(method, token, **params):
 
 def vk_upload_photo(image_path, gid):
     last = None
-    ua = (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    )
-
-    for t in range(1, 5):
+    ua = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+          "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+    for t in range(1, 4):
         try:
             up = vk_request("photos.getWallUploadServer", VK_TOKEN, group_id=gid)
             if "error" in up or not up.get("response", {}).get("upload_url"):
                 raise RuntimeError(f"getWallUploadServer: {up.get('error') or up}")
-
             upload_url = up["response"]["upload_url"]
-
             sess = requests.Session()
             sess.trust_env = False
             sess.proxies = {}
             sess.headers.update({
-                "User-Agent": ua,
-                "Accept": "*/*",
+                "User-Agent": ua, "Accept": "*/*",
                 "Accept-Language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
-                "Origin": "https://vk.com",
-                "Referer": "https://vk.com/",
+                "Origin": "https://vk.com", "Referer": "https://vk.com/",
             })
-
             with open(image_path, "rb") as f:
-                r = sess.post(
-                    upload_url,
-                    files={"file1": ("upload.jpg", f, "image/jpeg")},
-                    timeout=(15, 120),
-                )
-
+                r = sess.post(upload_url, files={"file1": ("upload.jpg", f, "image/jpeg")},
+                              timeout=(15, 120))
             if r.status_code != 200:
                 raise RuntimeError(f"upload HTTP {r.status_code}: {r.text[:200]!r}")
-
             try:
                 ud = r.json()
             except Exception:
                 raise RuntimeError(f"upload не JSON ({r.status_code}): {r.text[:200]!r}")
-
             if "error" in ud:
                 raise RuntimeError(f"upload: {ud['error']}")
             if not ud.get("photo"):
                 raise RuntimeError(f"пустой photo: {ud}")
-
             save = vk_request("photos.saveWallPhoto", VK_TOKEN, group_id=gid, **ud)
             if "error" in save or not save.get("response"):
                 raise RuntimeError(f"saveWallPhoto: {save.get('error') or save}")
-
             ph = save["response"][0]
             if ph["owner_id"] > 0:
-                print(
-                    f"    ⚠️ фото на личной стене (owner={ph['owner_id']}) — "
-                    "добавьте владельца токена в руководители!"
-                )
+                print(f"    ⚠️ фото на личной стене (owner={ph['owner_id']})")
             return f"photo{ph['owner_id']}_{ph['id']}"
-
         except Exception as e:
             last = e
-            print(f"    ⚠️ загрузка {t}/4: {e}")
+            print(f"    ⚠️ загрузка {t}/3: {e}")
             time.sleep(2 * t)
-
     raise RuntimeError(f"фото не загружено: {last}")
-    
+
 
 def post_to_vk(text, image_path=None):
     print("\n[-] ВК...")
@@ -813,10 +776,8 @@ def post_to_vk(text, image_path=None):
     if not image_path or not os.path.exists(image_path):
         print("🚫 Нет фото — ВК НЕ публикуем")
         return False
-
     gid = str(VK_GROUP_ID).lstrip("-")
     owner_id = -int(gid)
-
     print("    [1/2] Загружаю фото...")
     try:
         att = vk_upload_photo(image_path, gid)
@@ -824,20 +785,13 @@ def post_to_vk(text, image_path=None):
     except Exception as e:
         print(f"    🚫 Фото не загружено: {e} — ВК НЕ публикуем")
         return False
-
     text = final_text(text)
     print("    [2/2] Публикую пост...")
-    params = {
-        "owner_id": owner_id,
-        "message": text,
-        "from_group": 1,
-        "attachments": att,
-    }
+    params = {"owner_id": owner_id, "message": text, "from_group": 1, "attachments": att}
     post = vk_request("wall.post", VK_GROUP_TOKEN, **params)
     if "error" in post:
         print(f"    ❌ wall.post: {post['error']}")
         return False
-
     print(f"    ✅ ВК опубликован. ID: {post['response']['post_id']}")
     return True
 
@@ -851,23 +805,20 @@ def run_once():
         if not text or not img_prompt:
             print("🚫 ИТОГ: поста НЕТ — генерация не дала текст/промпт")
             return False
-
         text = format_post(_clean(text))
         image_path = make_image(img_prompt)
         if not image_path:
             print("🚫 ИТОГ: поста НЕТ — картинка не получена")
             return False
-
         if headline:
             image_path = add_text_to_image(image_path, headline)
-
         ok = post_to_vk(text, image_path)
-
         if image_path and os.path.exists(image_path):
             os.remove(image_path)
             print("🗑️ временный файл удалён")
-
         if ok:
+            with open(".last_post", "w") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime()) + " | " + (headline or ""))
             print("✅ ИТОГ: пост опубликован в ВК")
             return True
         print("🚫 ИТОГ: пост НЕ опубликован")
@@ -882,7 +833,7 @@ def run_once():
 if __name__ == "__main__":
     if os.getenv("RUN_ONCE") == "1":
         print("🚀 GitHub Actions: Квази-Факт (VK)")
-        run_once()
+        sys.exit(0 if run_once() else 1)
     else:
         print("🚀 локальный цикл: Квази-Факт (VK)")
         while True:
