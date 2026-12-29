@@ -15,7 +15,7 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 12
     env:
       RUN_ONCE: "1"
       USED_TOPICS_FILE: "used_topics.json"
@@ -40,8 +40,7 @@ jobs:
           pip install requests pillow
 
       - name: Run bot
-        run: python bot.py
-        continue-on-error: true
+        run: python bot.py   # БЕЗ continue-on-error: сбой = красный прогон
 
       - name: Save history + heartbeat
         if: always()
@@ -52,7 +51,7 @@ jobs:
           git config --global user.email "bot@local"
           git config --global user.name "bot"
           date -u +"%Y-%m-%d %H:%M:%S UTC" > .heartbeat
-          git add used_topics.json .heartbeat || true
+          git add used_topics.json .heartbeat .last_post || true
           if git diff --staged --quiet; then
             echo "Нет изменений"
           else
